@@ -1,3 +1,4 @@
+-- APPLIED 2026-11-30 (job fruitstand-structure-refresh active).
 -- Daily refresh of campaign / ad set setup and recent creatives (meta-ads-sync v15, mode structure_refresh).
 -- GET-only toward Meta. Same trigger mechanism as fruitstand_continue_daily_refresh (Vault secret, pg_net).
 -- Callable only by postgres; never by the MCP reader roles.
