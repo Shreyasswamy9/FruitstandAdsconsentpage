@@ -274,19 +274,21 @@ function normalizeAdSet(row: Row): Row {
 function normalizeCreative(row: Row): Row {
   const linkData = ((row.object_story_spec as Row | undefined)?.link_data ?? {}) as Row;
   const videoData = ((row.object_story_spec as Row | undefined)?.video_data ?? {}) as Row;
+  // v15: optional Instagram post details, attached by structure_refresh for ads that use an existing post.
+  const ig = (row._instagram_media ?? {}) as Row;
   return {
     creative_id: row.id,
     ad_account_id: ACCOUNT_ID,
     name: row.name ?? null,
     title: row.title ?? linkData.name ?? videoData.title ?? null,
-    body: row.body ?? linkData.message ?? videoData.message ?? null,
+    body: row.body ?? linkData.message ?? videoData.message ?? ig.caption ?? null,
     call_to_action_type: ((linkData.call_to_action as Row | undefined)?.type ??
-      (videoData.call_to_action as Row | undefined)?.type ?? null),
+      (videoData.call_to_action as Row | undefined)?.type ?? row.call_to_action_type ?? null),
     link_url: row.link_url ?? linkData.link ?? null,
-    image_url: row.image_url ?? null,
-    thumbnail_url: row.thumbnail_url ?? null,
+    image_url: row.image_url ?? (ig.media_type !== "VIDEO" ? ig.media_url : null) ?? null,
+    thumbnail_url: row.thumbnail_url ?? ig.thumbnail_url ?? null,
     video_id: row.video_id ?? videoData.video_id ?? null,
-    instagram_permalink_url: row.instagram_permalink_url ?? null,
+    instagram_permalink_url: row.instagram_permalink_url ?? ig.permalink ?? null,
     object_story_id: row.object_story_id ?? null,
     object_story_spec: row.object_story_spec ?? {},
     asset_feed_spec: row.asset_feed_spec ?? {},
@@ -541,6 +543,13 @@ async function creativeBatch(): Promise<Row> {
 
 
 const ADS_FIELDS = ["id","adset_id","campaign_id","creative{id}","name","status","effective_status","bid_amount","created_time","updated_time"];
+// Full object fields (v15). Used for new parents and for the daily structure_refresh.
+const CAMPAIGN_FIELDS = ["id","name","objective","status","effective_status","buying_type","special_ad_categories","daily_budget","lifetime_budget","start_time","stop_time","created_time","updated_time"];
+const ADSET_FIELDS = ["id","campaign_id","name","status","effective_status","optimization_goal","billing_event","bid_strategy","daily_budget","lifetime_budget","budget_remaining","promoted_object","targeting","attribution_spec","start_time","end_time","created_time","updated_time"];
+// Base set is the one creative_batch_v1 used successfully; the extra fields are tried first and dropped on error.
+const CREATIVE_BASE_FIELDS = ["id","name","title","body","link_url","image_url","thumbnail_url","video_id","instagram_permalink_url","object_story_id","object_story_spec","asset_feed_spec","degrees_of_freedom_spec","url_tags"];
+const CREATIVE_FIELDS = [...CREATIVE_BASE_FIELDS,"call_to_action_type","effective_object_story_id","effective_instagram_media_id"];
+const INSTAGRAM_MEDIA_FIELDS = ["caption","permalink","media_type","media_url","thumbnail_url"];
 const INSIGHT_FIELDS = ["account_id","account_currency","campaign_id","campaign_name","adset_id","adset_name","ad_id","ad_name","date_start","date_stop","attribution_setting","impressions","reach","frequency","spend","clicks","unique_clicks","inline_link_clicks","outbound_clicks","ctr","cpc","cpm","cpp","actions","action_values","cost_per_action_type"];
 function shiftDay(day: string, offset: number): string {
   const date = new Date(day + "T12:00:00Z");
@@ -549,9 +558,9 @@ function shiftDay(day: string, offset: number): string {
 }
 async function ensureAdParents(row: Row): Promise<void> {
   for (const [table,key,id,fields,normalize] of [
-    ["meta_campaigns","campaign_id",row.campaign_id,["id","name","status","objective"],normalizeCampaign],
-    ["meta_ad_sets","ad_set_id",row.adset_id,["id","name","campaign_id","status"],normalizeAdSet],
-    ["meta_creatives","creative_id",(row.creative as Row | undefined)?.id,["id","name","title","body","object_story_spec"],normalizeCreative],
+    ["meta_campaigns","campaign_id",row.campaign_id,CAMPAIGN_FIELDS,normalizeCampaign],
+    ["meta_ad_sets","ad_set_id",row.adset_id,ADSET_FIELDS,normalizeAdSet],
+    ["meta_creatives","creative_id",(row.creative as Row | undefined)?.id,CREATIVE_BASE_FIELDS,normalizeCreative],
   ] as [string,string,unknown,string[],(r:Row)=>Row][]) {
     if (!id) continue;
     const existing = await db(table+"?"+key+"=eq."+id+"&select="+key) as Row[];
@@ -640,7 +649,89 @@ async function geoBatch(kind: "region" | "comscore_market"): Promise<Row> {
   }
 }
 
+// v15: refresh campaign/ad set setup (status, budgets, targeting, bid strategy) and the creatives of
+// recently delivering ads (copy, CTA, links, images, Instagram caption). Read-only toward Meta (GET only).
+async function structureRefresh(): Promise<Row> {
+  const link = await connection();
+  const started = Date.now();
+  const syncRun = await insertReturning("meta_sync_runs", {
+    connection_id: link.id, sync_type: "objects", status: "running", api_version: API_VERSION,
+    metadata: { mode: "structure_refresh" },
+  });
+  const context: PageContext = { syncRunId: String(syncRun.id), endpoint: "", rowsReceived: 0, pagesReceived: 0 };
+  const root = `act_${ACCOUNT_ID}`;
+  const result: Row = { campaigns: 0, ad_sets: 0, ad_sets_skipped_missing_campaign: 0, creatives: 0,
+    creatives_reduced_fields: 0, instagram_captions: 0, creative_errors: 0, creatives_skipped_time: 0 };
+  try {
+    const campaigns = await fetchAll(url(`${root}/campaigns`, CAMPAIGN_FIELDS, { limit: "100" }), context, "campaigns");
+    result.campaigns = await upsert("meta_campaigns", campaigns.map(normalizeCampaign), "campaign_id");
+
+    // Ad sets reference campaigns by foreign key; skip any whose campaign Meta did not return and we never stored.
+    const adSets = await fetchAll(url(`${root}/adsets`, ADSET_FIELDS, { limit: "50" }), context, "adsets");
+    const knownCampaigns = new Set(campaigns.map((c) => String(c.id)));
+    const unknown = [...new Set(adSets.map((s) => String(s.campaign_id)).filter((id) => !knownCampaigns.has(id)))];
+    if (unknown.length) {
+      const stored = await db(`meta_campaigns?select=campaign_id&campaign_id=in.(${unknown.join(",")})`) as Row[];
+      for (const r of stored) knownCampaigns.add(String(r.campaign_id));
+    }
+    const storable = adSets.filter((s) => knownCampaigns.has(String(s.campaign_id)));
+    result.ad_sets_skipped_missing_campaign = adSets.length - storable.length;
+    result.ad_sets = await upsert("meta_ad_sets", storable.map(normalizeAdSet), "ad_set_id");
+
+    // Creatives of ads that delivered in the last 45 days (small set), each fetched individually.
+    const since = shiftDay(isoDate(new Date()), -45);
+    const insightAds = await db(`meta_insights_daily?select=ad_id&level=eq.ad&ad_account_id=eq.${ACCOUNT_ID}&date_start=gte.${since}&limit=10000`) as Row[];
+    const adIds = [...new Set(insightAds.map((r) => String(r.ad_id)).filter((id) => /^\d+$/.test(id)))];
+    let creativeIds: string[] = [];
+    for (let i = 0; i < adIds.length; i += 100) {
+      const rows = await db(`meta_ads?select=creative_id&ad_id=in.(${adIds.slice(i, i + 100).join(",")})`) as Row[];
+      creativeIds.push(...rows.map((r) => String(r.creative_id ?? "")).filter((id) => /^\d+$/.test(id)));
+    }
+    creativeIds = [...new Set(creativeIds)].slice(0, 80);
+    const fetched: Row[] = [];
+    for (const id of creativeIds) {
+      if (Date.now() - started > 100_000) { result.creatives_skipped_time = Number(result.creatives_skipped_time) + 1; continue; }
+      let row: Row | null = null;
+      try { row = await metaFetch(url(id, CREATIVE_FIELDS), 2); }
+      catch {
+        try { row = await metaFetch(url(id, CREATIVE_BASE_FIELDS), 2); result.creatives_reduced_fields = Number(result.creatives_reduced_fields) + 1; }
+        catch { result.creative_errors = Number(result.creative_errors) + 1; }
+      }
+      if (!row?.id) continue;
+      const igId = row.effective_instagram_media_id;
+      const hasCopy = row.body || ((row.object_story_spec as Row | undefined)?.link_data as Row | undefined)?.message;
+      if (!hasCopy && typeof igId === "string" && /^\d+$/.test(igId)) {
+        try {
+          row._instagram_media = await metaFetch(url(igId, INSTAGRAM_MEDIA_FIELDS), 1);
+          result.instagram_captions = Number(result.instagram_captions) + 1;
+        } catch { /* token may lack Instagram permission; keep the creative without a caption */ }
+      }
+      fetched.push(row);
+      context.rowsReceived += 1;
+    }
+    result.creatives = await upsert("meta_creatives", fetched.map(normalizeCreative), "creative_id");
+
+    const rowsUpserted = Number(result.campaigns) + Number(result.ad_sets) + Number(result.creatives);
+    await patch("meta_sync_runs", `id=eq.${syncRun.id}`, {
+      status: "succeeded", completed_at: new Date().toISOString(),
+      rows_received: context.rowsReceived, rows_upserted: rowsUpserted, pages_received: context.pagesReceived,
+      metadata: { mode: "structure_refresh", ...result },
+    });
+    return { ok: true, mode: "structure_refresh", sync_run_id: syncRun.id, ...result, seconds: Math.round((Date.now() - started) / 1000) };
+  } catch (error) {
+    await patch("meta_sync_runs", `id=eq.${syncRun.id}`, {
+      status: "failed", completed_at: new Date().toISOString(),
+      rows_received: context.rowsReceived, pages_received: context.pagesReceived,
+      error_code: error instanceof HttpError ? String(error.status) : "UNEXPECTED",
+      error_message: redact(error instanceof Error ? error.message : String(error)),
+      metadata: { mode: "structure_refresh", ...result },
+    });
+    throw error;
+  }
+}
+
 async function run(request: Row): Promise<Row> {
+  if (request.mode === "structure_refresh") return structureRefresh();
   if(request.mode==="geo_region_batch") return geoBatch("region");
   if(request.mode==="geo_comscore_market_batch") return geoBatch("comscore_market");
   if(request.mode==="ads_batch") return dataBatch("ads");
