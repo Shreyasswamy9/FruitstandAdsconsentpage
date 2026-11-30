@@ -1,0 +1,34 @@
+{
+  "verified_at_utc": "2026-11-30T10:39:22.121419+00:00",
+  "production_url": "https://fruitstandconsent.vercel.app",
+  "deployment_id": "dpl_2Pp5FxWkoFGzZDjifc5aPw7JKgKx",
+  "node_build_major": 24,
+  "command_sequence": [
+    "npm ci --no-audit --no-fund",
+    "npm run build"
+  ],
+  "bundle_url": "https://fruitstandconsent.vercel.app/app.js",
+  "bundle_http_status": 200,
+  "bundle_bytes": 225126,
+  "built_sha256": "4184a43c0361a465c486ed0e0eb5794f006fcd15d23f317b1bf0e6a01a60b6f4",
+  "live_sha256": "4184a43c0361a465c486ed0e0eb5794f006fcd15d23f317b1bf0e6a01a60b6f4",
+  "byte_for_byte_match": true,
+  "loopback_check_present": true,
+  "deployed_source_sha1": {
+    "README.md": "d210fda91e30cbbfef289ee1c71dbac15055a144",
+    "app.js": "89871b2dcef3d24e9258f8d7b057c7acd1741119",
+    "package-lock.json": "01559cc57ec3926e24ce568f15597d53e799d7a5",
+    "package.json": "f9d2f612d084a5cae0846e3125be4234b28c6bb3",
+    "public/index.html": "de77507f5754d2f90ab6c33125c755524ca25924",
+    "public/style.css": "ae2ddff10318948103dbc9158f89c140b8507cec",
+    "vercel.json": "e8d7318725286effc803dad19920e6c84cb290ed"
+  },
+  "routes_http_status": {
+    "/oauth/consent": 200,
+    "/welcome": 404
+  },
+  "generated_bundle_in_archive": false,
+  "secrets_scan": "passed",
+  "node_version_used": "v24.22.3",
+  "redirect_checks_passed": 9
+}

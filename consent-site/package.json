@@ -1,0 +1,10 @@
+{
+  "dependencies": {
+    "@supabase/supabase-js": "2.116.0",
+    "esbuild": "0.25.12"
+  },
+  "private": true,
+  "scripts": {
+    "build": "esbuild app.js --bundle --minify --outfile=public/app.js"
+  }
+}
