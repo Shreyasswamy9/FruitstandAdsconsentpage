@@ -177,6 +177,27 @@ const pickFilters = (a: any): Filters => ({
   name_contains: a.name_contains, effective_status: a.effective_status,
 });
 
+// Access check, cached per instance for 60s so every MCP request doesn't open a new DB connection.
+const approvalCache = new Map<string, { ok: boolean; at: number }>();
+async function isApproved(user: { id: string; email?: string | null; email_confirmed_at?: string | null }) {
+  const legacy = (Deno.env.get("FRUITSTAND_ANALYSIS_USER_IDS") ?? "").split(",").map(s => s.trim()).filter(Boolean);
+  if (legacy.includes(user.id)) return true;
+  const email = (user.email ?? "").trim().toLowerCase();
+  if (!email || !user.email_confirmed_at) return false;
+  const hit = approvalCache.get(email);
+  if (hit && Date.now() - hit.at < 60_000) return hit.ok;
+  try {
+    const ok = await read(async tx => {
+      const [row] = await tx`select active from public.fruitstand_analysis_access where email = ${email}`;
+      return row?.active === true;
+    });
+    approvalCache.set(email, { ok, at: Date.now() });
+    return ok;
+  } catch {
+    return false; // fail closed, but don't cache a transient database error
+  }
+}
+
 function pct(a: number | null, b: number | null) {
   if (a == null || b == null || a === 0) return null;
   return Math.round(((b - a) / Math.abs(a)) * 10000) / 100;
@@ -186,12 +207,11 @@ const handler = withOAuthProtectedResource({
   resourceServer: endpoint,
   authorizationServer: fromSupabaseUrl(project),
 }, withSupabase({ auth: "user" }, async (req, { supabase }) => {
-  // A valid project login alone is insufficient: require an explicit user UUID.
-  const allowed = (Deno.env.get("FRUITSTAND_ANALYSIS_USER_IDS") ?? "").split(",").map(s => s.trim()).filter(Boolean);
-  if (!allowed.length) return Response.json({ error: "Analysis user allowlist is not configured" }, { status: 503 });
+  // A valid project login alone is insufficient. Allow an explicit user UUID (legacy secret)
+  // or a verified email approved in public.fruitstand_analysis_access.
   const { data, error } = await supabase.auth.getUser();
-  if (error || !data.user || !allowed.includes(data.user.id)) {
-    return Response.json({ error: "This user is not authorized for Fruitstand analysis" }, { status: 403 });
+  if (error || !data.user || !(await isApproved(data.user))) {
+    return Response.json({ error: "This user is not authorized for Fruitstand analysis. Ask Shreyas to approve your email." }, { status: 403 });
   }
   const mcp = createMcpHandler(() => {
     const server = new McpServer({ name: "fruitstand-analysis", version: "0.2.0" }, { instructions });

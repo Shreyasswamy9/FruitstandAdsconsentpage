@@ -3,7 +3,7 @@ const supabase = createClient('https://jktpfzxxvaernnpxeyqt.supabase.co', 'sb_pu
 const $ = id => document.getElementById(id);
 const authorizationId = new URL(location.href).searchParams.get('authorization_id');
 let ready = false;
-const message = text => { $('message').textContent = text; };
+const message = (text, ok = false) => { $('message').textContent = text; $('message').classList.toggle('ok', ok); };
 function go(url) {
   const target = new URL(url);
   const isLoopback =
@@ -56,4 +56,40 @@ async function decide(approve) {
   } catch(e) {message(e.message); $('approve').disabled=$('deny').disabled=false;}
 }
 $('approve').onclick=()=>decide(true); $('deny').onclick=()=>decide(false);
-render().catch(e=>message(e.message));
+// /welcome: invitation and password-reset links carry a token hash in the URL fragment.
+// No token is consumed until the recipient explicitly submits their chosen password.
+const linkParams = new URLSearchParams(location.hash.slice(1));
+let inviteHash = linkParams.get('token_hash');
+const inviteType = linkParams.get('type');
+if (location.pathname === '/welcome') {
+  history.replaceState(null, '', '/welcome');
+  $('login').hidden = true;
+  $('welcome').hidden = false;
+  if (!inviteHash || !['invite','recovery'].includes(inviteType)) {
+    $('set-password').hidden = true;
+    message('Open your latest invitation or password-reset email to set your password.');
+  }
+} else {
+  render().catch(e=>message(e.message));
+}
+$('set-password').addEventListener('submit', async event => {
+  event.preventDefault();
+  const password = $('new-password').value;
+  if (password !== $('confirm-password').value) {message('Passwords do not match.'); return;}
+  const button = $('set-password').querySelector('button'); button.disabled = true;
+  try {
+    if (inviteHash) {
+      await supabase.auth.signOut({scope:'local'});
+      const {error} = await supabase.auth.verifyOtp({token_hash:inviteHash,type:inviteType});
+      if (error) throw new Error('This link is expired or already used. Ask Shreyas for a new invitation or password-reset email.');
+      inviteHash = null;
+    }
+    const {error} = await supabase.auth.updateUser({password});
+    if (error) throw new Error('Password could not be saved. Use at least 12 characters and try again.');
+    $('new-password').value = $('confirm-password').value = '';
+    $('set-password').hidden = true;
+    $('onboarding-done').hidden = false;
+    message('Your password is saved.', true);
+    await supabase.auth.signOut({scope:'local'});
+  } catch(e) {message(e.message);} finally {button.disabled=false;}
+});
