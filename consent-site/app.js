@@ -99,6 +99,7 @@ $('set-password').addEventListener('submit', async event => {
 // /admin: copy-a-link onboarding (no email). The fruitstand-admin function re-checks that the caller is an admin.
 const ADMIN_FN = 'https://jktpfzxxvaernnpxeyqt.supabase.co/functions/v1/fruitstand-admin';
 const ROLE_LABELS = {read: 'Read only (ask questions)', write: 'Read and write', admin: 'Admin (can give access)'};
+const ROLE_SHORT = {read: 'Read only', write: 'Read and write', admin: 'Admin'};
 async function adminCall(body) {
   const {data: {session}} = await supabase.auth.getSession();
   if (!session) throw new Error('Sign in first.');
@@ -109,9 +110,9 @@ async function adminCall(body) {
   if (!res.ok) throw new Error(out.error || 'Request failed. Try again.');
   return out;
 }
-function roleSelect(value, disabled) {
+function roleSelect(value, disabled, labels = ROLE_LABELS) {
   const select = document.createElement('select');
-  for (const [key, label] of Object.entries(ROLE_LABELS)) {
+  for (const [key, label] of Object.entries(labels)) {
     const option = document.createElement('option');
     option.value = key; option.textContent = label; option.selected = key === value;
     select.append(option);
@@ -136,7 +137,7 @@ async function loadPeople() {
     emailCell.textContent = p.email + (self ? ' (you)' : '');
     if (!p.active) emailCell.className = 'muted';
     const roleCell = document.createElement('td');
-    const select = roleSelect(p.role, self || !p.active);
+    const select = roleSelect(p.role, self || !p.active, ROLE_SHORT);
     select.onchange = () => act(() => adminCall({action: 'update', email: p.email, role: select.value}), `Updated ${p.email}.`);
     roleCell.append(select);
     const actions = document.createElement('td');
