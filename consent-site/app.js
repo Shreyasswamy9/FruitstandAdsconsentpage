@@ -188,7 +188,15 @@ if (isAdminPage) {
     }, `${email} is approved. Copy the link below and send it to them.`);
   });
   $('admin-copy').onclick = async () => {
-    try { await navigator.clipboard.writeText($('admin-link').value); message('Link copied.', true); }
-    catch { $('admin-link').select(); message('Press Cmd+C to copy the selected link.'); }
+    const field = $('admin-link'), button = $('admin-copy');
+    field.focus(); field.select(); field.setSelectionRange(0, field.value.length);
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch { copied = false; }  // synchronous: Safari allows it in the click
+    if (!copied && navigator.clipboard) {
+      try { await navigator.clipboard.writeText(field.value); copied = true; } catch { copied = false; }
+    }
+    button.textContent = copied ? 'Copied!' : 'Press Cmd+C';
+    if (!copied) field.select();
+    setTimeout(() => { button.textContent = 'Copy link'; }, 2500);
   };
 }
