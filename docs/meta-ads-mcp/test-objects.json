@@ -1,0 +1,15 @@
+{
+  "note": "Meta Ads MCP draft-workflow test objects. Check this file and search Meta for 'ZZ TEST' before creating new test drafts. Never activate these.",
+  "ad_account_id": "33400844",
+  "created": "2026-12-08",
+  "state": "unpublished drafts, status PAUSED",
+  "campaign_id": "52627157625142",
+  "ad_set_id": "52627157636942",
+  "creative_id": "2087324368651554",
+  "ad_id": "52627157665142",
+  "image_hash": "44ae50154d071397f7226f5d52af2cbe",
+  "page_id": "109312118182610",
+  "instagram_user_id": "17841446491000330",
+  "pixel_id": "951068325996992",
+  "daily_budget_cents": 500
+}
